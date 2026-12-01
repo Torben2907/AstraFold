@@ -102,6 +102,13 @@ class ModelConfig:
     node_features: NodeEmbedderConfig = MISSING
     edge_features: EdgeEmbedderConfig = MISSING
     ipa: IPAConfig = MISSING
+    # Distogram head on the pair representation: num_bins classes of C1'-C1'
+    # distance, the first num_bins - 1 between distogram_min and distogram_max
+    # (in Angstrom), the last for everything beyond. 0 = no head (the default, so
+    # checkpoints trained without it load unchanged).
+    distogram_num_bins: int = 0
+    distogram_min: float = 2.0
+    distogram_max: float = 26.0
 
 
 @dataclass
@@ -125,6 +132,10 @@ class TrainingConfig:
     aux_loss_t_pass: float = MISSING
     tors_loss_scale: float = MISSING
     token_loss_weight: float = MISSING
+    # Weight of the distogram (tertiary contact) loss; needs model.distogram_num_bins
+    # > 0. Pairs closer than distogram_min_separation in sequence are left out.
+    distogram_loss_weight: float = 0.0
+    distogram_min_separation: int = 3
     token_mask_probability: float | None = None
     smoke_test_seed: int | None = None
 

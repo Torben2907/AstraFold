@@ -79,7 +79,7 @@ class Experiment:
             # Finetuning loads only the weights and starts a fresh run with this config.
             if warm_start is None:
                 raise ValueError("finetune=true but experiment.warm_start is None")
-            self._model = FlowModule.load_from_checkpoint(warm_start, cfg=self._cfg)
+            self._model = _load_finetune_weights(warm_start, self._cfg)
             trainer.fit(model=self._model, datamodule=self._datamodule)
         else:
             # A warm start resumes the run: weights, optimizer state and step count.
@@ -88,6 +88,25 @@ class Experiment:
                 datamodule=self._datamodule,
                 ckpt_path=warm_start,
             )
+
+
+def _load_finetune_weights(ckpt_path: str, cfg: HydraConfig) -> FlowModule:
+    """
+    FlowModule with this config and the weights of `ckpt_path`. Heads that the
+    checkpoint predates (the distogram head) keep their fresh initialization; any
+    other missing or unexpected weight is an error.
+    """
+    module = FlowModule(cfg)
+    state = torch.load(ckpt_path, map_location="cpu", weights_only=False)["state_dict"]
+    missing, unexpected = module.load_state_dict(state, strict=False)
+    new_heads = ("model.distogram_head.",)
+    missing = [k for k in missing if not k.startswith(new_heads)]
+    if missing or unexpected:
+        raise RuntimeError(
+            f"{ckpt_path} does not match the model: missing {missing}, "
+            f"unexpected {unexpected}"
+        )
+    return module
 
 
 @hydra.main(version_base=None, config_path="./configs", config_name="config")

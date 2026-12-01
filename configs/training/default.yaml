@@ -9,6 +9,10 @@ aux_loss_weight: 1.0
 aux_loss_t_pass: 0.25
 tors_loss_scale: 1.0
 token_loss_weight: 1.0
+# Distogram (tertiary contact) loss on C1'-C1' distances of pairs at least
+# distogram_min_separation apart in sequence; 0 turns it off.
+distogram_loss_weight: 0.3
+distogram_min_separation: 3
 # null: draw a masking ratio r ~ U(0, 1) per example (matches iterative unmasking
 # at inference). A float masks every token independently with that probability.
 token_mask_probability: null

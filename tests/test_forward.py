@@ -2,6 +2,7 @@ import copy
 import random
 
 import torch
+import torch.nn.functional as F
 from test_utils import load_example_batch
 from torch import Tensor
 
@@ -67,3 +68,91 @@ def test_self_conditioning_pass_sees_masked_tokens(config: HydraConfig, monkeypa
     assert torch.equal(sc_tokens, main_tokens)
     assert (sc_tokens == MASK).any()
     assert not torch.equal(sc_tokens, batch["pair_tokens"])
+
+
+def test_distogram_logits_are_symmetric(config: HydraConfig):
+    batch = load_example_batch(config)
+    B, N = batch["pair_tokens"].size()
+    flow_module = FlowModule(config)
+    noisy_batch = flow_module.corrupt_batch(batch)
+
+    output = flow_module.model(noisy_batch)
+
+    num_bins = config.model.distogram_num_bins
+    logits = output["distogram_logits"]
+    assert logits.shape == (B, N, N, num_bins)
+    assert torch.allclose(logits, logits.transpose(1, 2))
+
+
+def test_distogram_loss_enters_total_loss(config: HydraConfig):
+    batch = load_example_batch(config)
+    flow_module = FlowModule(config)
+    noisy_batch = flow_module.corrupt_batch(batch)
+
+    losses, _ = flow_module.model_step(noisy_batch)
+    mean_losses = {k: v.mean() for k, v in losses.items()}
+
+    assert (losses["distogram_loss"] > 0).all()
+    without = copy.deepcopy(config)
+    without.experiment.training.distogram_loss_weight = 0.0
+    flow_module._exp_cfg = without.experiment
+    total_without = flow_module._total_loss(mean_losses)
+    flow_module._exp_cfg = config.experiment
+    total_with = flow_module._total_loss(mean_losses)
+    weight = config.experiment.training.distogram_loss_weight
+    assert torch.allclose(
+        total_with - total_without, weight * mean_losses["distogram_loss"]
+    )
+
+
+def test_distogram_loss_is_low_for_the_true_distances(config: HydraConfig):
+    batch = load_example_batch(config)
+    flow_module = FlowModule(config)
+    model_cfg = config.model
+    num_bins = model_cfg.distogram_num_bins
+    trans_1 = batch["trans_1"]
+    edges = torch.linspace(
+        model_cfg.distogram_min, model_cfg.distogram_max, num_bins - 1
+    )
+    target = torch.bucketize(torch.cdist(trans_1, trans_1), edges)
+    perfect = F.one_hot(target, num_bins).float() * 100.0
+    uniform = torch.zeros_like(perfect)
+
+    res_mask = batch["res_mask"]
+    assert flow_module._distogram_loss(perfect, trans_1, res_mask).max() < 1e-3
+    expected = torch.log(torch.tensor(float(num_bins)))
+    assert torch.allclose(
+        flow_module._distogram_loss(uniform, trans_1, res_mask), expected
+    )
+
+
+def test_no_distogram_head_without_bins(config: HydraConfig):
+    cfg = copy.deepcopy(config)
+    cfg.model.distogram_num_bins = 0
+    batch = load_example_batch(cfg)
+    flow_module = FlowModule(cfg)
+    noisy_batch = flow_module.corrupt_batch(batch)
+
+    losses, output = flow_module.model_step(noisy_batch)
+
+    assert flow_module.model.distogram_head is None
+    assert "distogram_logits" not in output
+    assert (losses["distogram_loss"] == 0).all()
+
+
+def test_finetune_loads_checkpoint_without_distogram_head(
+    config: HydraConfig, tmp_path
+):
+    from train import _load_finetune_weights
+
+    old_cfg = copy.deepcopy(config)
+    old_cfg.model.distogram_num_bins = 0
+    old = FlowModule(old_cfg)
+    path = tmp_path / "old.ckpt"
+    torch.save({"state_dict": old.state_dict()}, path)
+
+    module = _load_finetune_weights(str(path), config)
+
+    assert module.model.distogram_head is not None
+    for name, value in old.state_dict().items():
+        assert torch.equal(module.state_dict()[name], value)

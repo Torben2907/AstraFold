@@ -47,6 +47,17 @@ class FlowModel(nn.Module):
             nn.Linear(c_s, 1),
         )
 
+        # Distogram head: binned C1'-C1' distance of every pair, from the same pair
+        # representation, so the trunk is supervised on the tertiary geometry.
+        # Configs saved before the head existed lack the key (getattr: no head).
+        num_bins = getattr(model_conf, "distogram_num_bins", 0)
+        self.distogram_head = None
+        if num_bins > 0:
+            self.distogram_head = nn.Sequential(
+                nn.LayerNorm(c_z),
+                nn.Linear(c_z, num_bins),
+            )
+
         # Attention trunk
         self.trunk = nn.ModuleDict()
         for b in range(self._ipa_conf.num_blocks):
@@ -108,7 +119,8 @@ class FlowModel(nn.Module):
         sequence and the (partially masked) base-pair tokens, and the base-pair
         tokens: `token_logits` [B, N, N + 1] scores every partner j of nucleotide i
         (columns 0..N-1; pairs that are not canonical or too close in sequence get
-        FORBIDDEN_LOGIT) and "unpaired" (column N).
+        FORBIDDEN_LOGIT) and "unpaired" (column N). With a distogram head, also
+        `distogram_logits` [B, N, N, num_bins] over binned C1'-C1' distances.
         """
         node_mask = input_feats["res_mask"]
         edge_mask = node_mask[:, None] * node_mask[:, :, None]
@@ -175,22 +187,31 @@ class FlowModel(nn.Module):
         pred_trans = curr_rigids.get_trans()
         pred_rotmats = curr_rigids.get_rots().get_rot_mats()
 
-        token_logits = self._token_logits(node_embed, edge_embed, onehot, node_mask)
+        pair_repr = self._pair_repr(node_embed, edge_embed)
+        token_logits = self._token_logits(pair_repr, node_embed, onehot, node_mask)
 
-        return {
+        output = {
             "pred_torsions": pred_torsions,
             "pred_trans": pred_trans,
             "pred_rotmats": pred_rotmats,
             "token_logits": token_logits,
             "bb_frame": curr_rigids,
         }
+        if self.distogram_head is not None:
+            logits = self.distogram_head(pair_repr).float()
+            # Distances are symmetric: score (i, j) and (j, i) alike.
+            output["distogram_logits"] = (logits + logits.transpose(1, 2)) / 2
+        return output
+
+    def _pair_repr(self, node_embed: Tensor, edge_embed: Tensor) -> Tensor:
+        """[B, N, N, c_z] final pair representation, read by the pair heads."""
+        node_proj = self.pair_node_proj(node_embed)
+        return edge_embed + node_proj[:, :, None] + node_proj[:, None, :]
 
     def _token_logits(
-        self, node_embed: Tensor, edge_embed: Tensor, onehot: Tensor, node_mask: Tensor
+        self, pair_repr: Tensor, node_embed: Tensor, onehot: Tensor, node_mask: Tensor
     ) -> Tensor:
         """[B, N, N + 1] base-pair token logits (see `forward`)."""
-        node_proj = self.pair_node_proj(node_embed)
-        pair_repr = edge_embed + node_proj[:, :, None] + node_proj[:, None, :]
         partner_logits = self.pair_head(pair_repr).squeeze(-1).float()
         # A pair is one decision: score (i, j) and (j, i) alike.
         partner_logits = (partner_logits + partner_logits.transpose(1, 2)) / 2

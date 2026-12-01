@@ -30,6 +30,7 @@ class FlowModule(LightningModule):
     def __init__(self, cfg: HydraConfig):
         super().__init__()
         self._exp_cfg = cfg.experiment
+        self._model_cfg = cfg.model
         self._interpolant_cfg = cfg.interpolant
 
         self.model = FlowModel(cfg.model)  # predicts the clean structure x1
@@ -140,6 +141,15 @@ class FlowModule(LightningModule):
                 (pred_tokens[token_mask] == gt_tokens[token_mask]).float().mean()
             )
 
+        # Distogram (tertiary contact) loss: cross-entropy over binned C1'-C1'
+        # distances, averaged over the pairs of each example.
+        if "distogram_logits" in model_output:
+            distogram_loss = self._distogram_loss(
+                model_output["distogram_logits"], gt_trans_1, loss_mask
+            )
+        else:
+            distogram_loss = torch.zeros(num_batch, device=gt_trans_1.device)
+
         # Torsion angle loss
         tors_loss = (
             training_cfg.tors_loss_scale
@@ -178,8 +188,42 @@ class FlowModule(LightningModule):
             "torsion_loss": tors_loss,
             "token_loss": token_loss,
             "token_accuracy": token_accuracy,
+            "distogram_loss": distogram_loss,
         }
         return losses, model_output
+
+    def _distogram_loss(
+        self, logits: Tensor, trans_1: Tensor, res_mask: Tensor
+    ) -> Tensor:
+        """
+        [B] mean cross-entropy between the distogram logits [B, N, N, num_bins] and
+        the binned true C1'-C1' distances (trans_1, in Angstrom), over the valid pairs
+        at least `distogram_min_separation` apart in sequence.
+        """
+        model_cfg = self._model_cfg
+        num_bins = model_cfg.distogram_num_bins
+        edges = torch.linspace(
+            model_cfg.distogram_min,
+            model_cfg.distogram_max,
+            num_bins - 1,
+            device=trans_1.device,
+        )
+        dist = torch.cdist(trans_1.float(), trans_1.float())
+        target = torch.bucketize(dist, edges)  # 0 .. num_bins - 1
+
+        num_res = res_mask.shape[-1]
+        idx = torch.arange(num_res, device=trans_1.device)
+        far = (idx[:, None] - idx[None, :]).abs() >= (
+            self._exp_cfg.training.distogram_min_separation
+        )
+        pair_mask = res_mask[:, :, None] * res_mask[:, None, :] * far[None].float()
+
+        ce = F.cross_entropy(
+            logits.reshape(-1, num_bins), target.reshape(-1), reduction="none"
+        ).reshape(dist.shape)
+        return (ce * pair_mask).sum(dim=(-1, -2)) / pair_mask.sum(dim=(-1, -2)).clamp(
+            min=1
+        )
 
     def _total_loss(self, mean_losses: dict[str, Tensor]) -> Tensor:
         """Combines the batch-mean losses into the optimized (and monitored) loss."""
@@ -188,6 +232,9 @@ class FlowModule(LightningModule):
             mean_losses[training_cfg.loss]
             + mean_losses["auxiliary_loss"]
             + training_cfg.token_loss_weight * mean_losses["token_loss"]
+            # configs saved before the distogram head lack the weight
+            + getattr(training_cfg, "distogram_loss_weight", 0.0)
+            * mean_losses["distogram_loss"]
         )
 
     def training_step(self, batch: dict[str, Tensor], batch_idx: int) -> Tensor:

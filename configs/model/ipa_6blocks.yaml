@@ -1,6 +1,10 @@
 node_embed_size: 256
 edge_embed_size: 128
 symmetric: False
+# Distogram head (tertiary contact supervision), see ModelConfig
+distogram_num_bins: 48
+distogram_min: 2.0
+distogram_max: 26.0
 node_features:
   c_s: ${model.node_embed_size}
   c_pos_emb: 128
