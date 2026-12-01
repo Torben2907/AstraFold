@@ -253,6 +253,7 @@ class Interpolant:
         onehot: Tensor,
         seeds: list[int],
         num_timesteps: int | None = None,
+        given_tokens: Tensor | None = None,
     ) -> dict[str, Tensor]:
         """
         Generates one structure per seed for a single sequence: integrates the frames
@@ -272,6 +273,9 @@ class Interpolant:
             onehot        : [N, 4] one-hot sequence, on the device to sample on
             seeds         : one seed per sample (B = len(seeds))
             num_timesteps : number of flow times; defaults to `sampling.num_timesteps`
+            given_tokens  : [N] base-pair tokens to condition on, fully revealed
+                            from the start and never changed (e.g. the native
+                            secondary structure); None generates them
 
         Returns:
             trans          : [B, N, 3] frame origins (in Angstrom)
@@ -294,7 +298,10 @@ class Interpolant:
             return draw_per_sample(generators, sample_fn, device)
 
         trans_t, rotmats_t = self.sample_prior(generators, num_res, device)
-        tokens = torch.full((num_batch, num_res), MASK, device=device)
+        if given_tokens is None:
+            tokens = torch.full((num_batch, num_res), MASK, device=device)
+        else:
+            tokens = given_tokens.to(device).long()[None].expand(num_batch, -1).clone()
 
         batch = {
             "res_mask": torch.ones(num_batch, num_res, device=device),
@@ -320,6 +327,9 @@ class Interpolant:
                 d_t, t_1, model_out, trans_t, rotmats_t
             )
             # Reveals all remaining tokens in the last step (t_2 = 1).
+            if given_tokens is not None:
+                t_1 = t_2
+                continue
             reveal_noise = draw(lambda g: torch.rand(num_res, generator=g))
             value_noise = draw(lambda g: torch.rand(num_res, generator=g))
             probs = torch.softmax(model_out["token_logits"].float(), dim=-1)

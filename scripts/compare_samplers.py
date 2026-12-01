@@ -127,7 +127,7 @@ def _native_examples(fasta: str, natives_dir: str) -> list[Example]:
 
 def _cost(length: int, sampler: str, args) -> float:
     """Relative cost of sampling one RNA: model calls times N^2."""
-    if sampler == "flow":
+    if sampler in ("flow", "oracle"):
         calls = args.num_timesteps or FLOW_CALLS
     else:
         cfg = _parse_hybrid_name(sampler)
@@ -198,6 +198,9 @@ def _sampler_specs(args) -> dict[str, tuple[str, HybridSamplerConfig | None]]:
     specs: dict[str, tuple[str, HybridSamplerConfig | None]] = {}
     if "flow" in args.samplers:
         specs["flow"] = ("flow", None)
+    if "oracle" in args.samplers:
+        # the flow sampler conditioned on the native base-pair tokens
+        specs["oracle"] = ("flow", None)
     configs = []
     if "hybrid" in args.samplers:
         configs += [
@@ -263,7 +266,11 @@ def run(args) -> None:
             batch_size = max(1, min(len(seeds), MAX_BATCH_RES_SQUARED // n**2))
             start = time.time()
             chunks = [
-                samplers[name].sample(ex.sequence, seeds[k : k + batch_size])
+                samplers[name].sample(
+                    ex.sequence,
+                    seeds[k : k + batch_size],
+                    given_tokens=ex.tokens if name == "oracle" else None,
+                )
                 for k in range(0, len(seeds), batch_size)
             ]
             seconds = (time.time() - start) / len(seeds)

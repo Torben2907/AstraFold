@@ -64,7 +64,12 @@ class Sampler:
         self._module.to(self.device).eval()  # eval mode turns dropout off
         log.info(f"Loaded {ckpt_path} on {self.device}")
 
-    def sample(self, sequence: str, seeds: list[int]) -> dict[str, np.ndarray]:
+    def sample(
+        self,
+        sequence: str,
+        seeds: list[int],
+        given_tokens: np.ndarray | None = None,
+    ) -> dict[str, np.ndarray]:
         """
         Generates one structure per seed for an RNA sequence of length N.
 
@@ -75,6 +80,9 @@ class Sampler:
             aatype         : [N] residue type index into base_constants.restypes
             pair_tokens    : [len(seeds), N] generated base-pair tokens (partner
                              index, or -1 = unpaired)
+
+        `given_tokens` ([N] partner index or -1) conditions the flow sampler on a
+        fixed secondary structure instead of generating one.
 
         The hybrid sampler adds `self_consistency`, `reveal_t`, `reveal_round`,
         `num_forced` and `num_model_calls` (see `sample_hybrid`).
@@ -97,6 +105,9 @@ class Sampler:
                 feats["onehot"],
                 seeds=seeds,
                 num_timesteps=self._num_timesteps,
+                given_tokens=(
+                    None if given_tokens is None else torch.as_tensor(given_tokens)
+                ),
             )
 
         num_batch = len(seeds)
