@@ -150,6 +150,10 @@ class FlowModule(LightningModule):
         else:
             distogram_loss = torch.zeros(num_batch, device=gt_trans_1.device)
 
+        # Pair distance loss on the predicted structure: invariant to its global pose,
+        # so it rewards the right fold even where the pose cannot be determined.
+        pair_dist_loss = self._pair_dist_loss(pred_trans_1, gt_trans_1, loss_mask)
+
         # Torsion angle loss
         tors_loss = (
             training_cfg.tors_loss_scale
@@ -189,8 +193,39 @@ class FlowModule(LightningModule):
             "token_loss": token_loss,
             "token_accuracy": token_accuracy,
             "distogram_loss": distogram_loss,
+            "pair_dist_loss": pair_dist_loss,
         }
         return losses, model_output
+
+    def _pair_dist_loss(
+        self, pred_trans: Tensor, gt_trans: Tensor, res_mask: Tensor
+    ) -> Tensor:
+        """
+        [B] mean clamped error of the predicted C1'-C1' distances,
+        min(|d_pred - d_true|, clamp) / clamp, over the valid pairs at least
+        `pair_dist_min_separation` apart in sequence (FAPE-style clamping, so a few
+        far-off pairs do not dominate). 0 for configs saved before this loss.
+        """
+        training_cfg = self._exp_cfg.training
+        clamp = getattr(training_cfg, "pair_dist_clamp", 10.0)
+        min_separation = getattr(training_cfg, "pair_dist_min_separation", 3)
+
+        def distances(x: Tensor) -> Tensor:
+            # Not torch.cdist: its gradient is NaN at zero distance (the diagonal),
+            # and a masked NaN still poisons the gradient.
+            diff = x.float()[:, :, None] - x.float()[:, None, :]
+            return torch.sqrt((diff**2).sum(dim=-1) + 1e-8)
+
+        error = (distances(pred_trans) - distances(gt_trans)).abs()
+        error = torch.clamp(error, max=clamp) / clamp
+
+        num_res = res_mask.shape[-1]
+        idx = torch.arange(num_res, device=pred_trans.device)
+        far = (idx[:, None] - idx[None, :]).abs() >= min_separation
+        pair_mask = res_mask[:, :, None] * res_mask[:, None, :] * far[None].float()
+        return (error * pair_mask).sum(dim=(-1, -2)) / pair_mask.sum(
+            dim=(-1, -2)
+        ).clamp(min=1)
 
     def _distogram_loss(
         self, logits: Tensor, trans_1: Tensor, res_mask: Tensor
@@ -235,6 +270,8 @@ class FlowModule(LightningModule):
             # configs saved before the distogram head lack the weight
             + getattr(training_cfg, "distogram_loss_weight", 0.0)
             * mean_losses["distogram_loss"]
+            + getattr(training_cfg, "pair_dist_loss_weight", 0.0)
+            * mean_losses["pair_dist_loss"]
         )
 
     def training_step(self, batch: dict[str, Tensor], batch_idx: int) -> Tensor:

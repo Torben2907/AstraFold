@@ -70,7 +70,14 @@ def test_self_conditioning_pass_sees_masked_tokens(config: HydraConfig, monkeypa
     assert not torch.equal(sc_tokens, batch["pair_tokens"])
 
 
+def _with_distogram(config: HydraConfig) -> HydraConfig:
+    cfg = copy.deepcopy(config)
+    cfg.model.distogram_num_bins = 48
+    return cfg
+
+
 def test_distogram_logits_are_symmetric(config: HydraConfig):
+    config = _with_distogram(config)
     batch = load_example_batch(config)
     B, N = batch["pair_tokens"].size()
     flow_module = FlowModule(config)
@@ -85,6 +92,7 @@ def test_distogram_logits_are_symmetric(config: HydraConfig):
 
 
 def test_distogram_loss_enters_total_loss(config: HydraConfig):
+    config = _with_distogram(config)
     batch = load_example_batch(config)
     flow_module = FlowModule(config)
     noisy_batch = flow_module.corrupt_batch(batch)
@@ -106,6 +114,7 @@ def test_distogram_loss_enters_total_loss(config: HydraConfig):
 
 
 def test_distogram_loss_is_low_for_the_true_distances(config: HydraConfig):
+    config = _with_distogram(config)
     batch = load_example_batch(config)
     flow_module = FlowModule(config)
     model_cfg = config.model
@@ -145,6 +154,7 @@ def test_finetune_loads_checkpoint_without_distogram_head(
 ):
     from train import _load_finetune_weights
 
+    config = _with_distogram(config)
     old_cfg = copy.deepcopy(config)
     old_cfg.model.distogram_num_bins = 0
     old = FlowModule(old_cfg)
@@ -156,3 +166,33 @@ def test_finetune_loads_checkpoint_without_distogram_head(
     assert module.model.distogram_head is not None
     for name, value in old.state_dict().items():
         assert torch.equal(module.state_dict()[name], value)
+
+
+def test_pair_dist_loss_is_pose_invariant_and_zero_for_the_truth(config: HydraConfig):
+    batch = load_example_batch(config)
+    flow_module = FlowModule(config)
+    trans_1, res_mask = batch["trans_1"], batch["res_mask"]
+
+    assert flow_module._pair_dist_loss(trans_1, trans_1, res_mask).max() < 1e-3
+
+    # A rotated and shifted copy of the true structure costs nothing either.
+    q, _ = torch.linalg.qr(torch.randn(3, 3))
+    moved = trans_1 @ q.T + torch.tensor([5.0, -3.0, 2.0])
+    assert flow_module._pair_dist_loss(moved, trans_1, res_mask).max() < 1e-3
+
+    # A collapsed structure is penalized, at most 1 per pair.
+    collapsed = torch.zeros_like(trans_1)
+    loss = flow_module._pair_dist_loss(collapsed, trans_1, res_mask)
+    assert ((loss > 0.1) & (loss <= 1.0)).all()
+
+
+def test_pair_dist_loss_has_finite_gradients(config: HydraConfig):
+    batch = load_example_batch(config)
+    flow_module = FlowModule(config)
+    noisy_batch = flow_module.corrupt_batch(batch)
+
+    losses, _ = flow_module.model_step(noisy_batch)
+    losses["pair_dist_loss"].mean().backward()
+
+    grads = [p.grad for p in flow_module.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)

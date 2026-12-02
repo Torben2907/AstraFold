@@ -1,8 +1,9 @@
 node_embed_size: 256
 edge_embed_size: 128
 symmetric: False
-# Distogram head (tertiary contact supervision), see ModelConfig
-distogram_num_bins: 48
+# Distogram head (tertiary contact supervision), see ModelConfig. Off (0): it did
+# not change the predicted structures (CASP15_dist_ft_e999 vs CASP15_bp_ft); 48 = on.
+distogram_num_bins: 0
 distogram_min: 2.0
 distogram_max: 26.0
 node_features:

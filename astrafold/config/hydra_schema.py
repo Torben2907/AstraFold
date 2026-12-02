@@ -136,6 +136,12 @@ class TrainingConfig:
     # > 0. Pairs closer than distogram_min_separation in sequence are left out.
     distogram_loss_weight: float = 0.0
     distogram_min_separation: int = 3
+    # Pair distance loss on the predicted C1' atoms: min(|d_pred - d_true|,
+    # pair_dist_clamp) / pair_dist_clamp, over pairs at least
+    # pair_dist_min_separation apart. Invariant to the global pose.
+    pair_dist_loss_weight: float = 0.0
+    pair_dist_clamp: float = 10.0
+    pair_dist_min_separation: int = 3
     token_mask_probability: float | None = None
     smoke_test_seed: int | None = None
 
