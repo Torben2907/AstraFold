@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Trains (or finetunes) on one of the datasets, on the given GPUs. Output goes to
-# trlog.txt (or --log FILE); checkpoints to ckpt/<train|Finetune>/<name>/, where the
-# name defaults to the dataset (--name NAME keeps runs apart).
+# logs/trlog.txt (--log FILE; bare filenames also go to logs/); checkpoints to
+# ckpt/<train|Finetune>/<name>/, where the name defaults to the dataset (--name NAME keeps runs apart).
 #
 #   ./run.sh --dataset {RNA3DB|CASP16|CASP15} --gpu 0,1,2,3 [--finetune --ckpt PATH]
 #   ./run.sh --dataset CASP15 --gpu 0,1,2,3 --resume ckpt/train/CASP15/last.ckpt
@@ -29,7 +29,7 @@ GPU=""
 CKPT=""
 RESUME=""
 RUN_NAME=""
-LOG="trlog.txt"
+LOG="trlog.txt"   # bare names are placed in logs/
 FINETUNE=false
 VAL=false
 EPOCHS=""
@@ -138,5 +138,9 @@ elif [[ -n "$RESUME" ]]; then
 else
   CMD+=(experiment.finetune=false experiment.warm_start=null)
 fi
+
+# keep the project root clean: bare log filenames go to logs/
+[[ "$LOG" == */* ]] || LOG="logs/$LOG"
+mkdir -p "$(dirname "$LOG")"
 
 CUDA_VISIBLE_DEVICES="$GPU" "${CMD[@]}" > "$LOG"
