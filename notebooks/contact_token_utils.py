@@ -11,11 +11,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
-from matplotlib.patches import Arc, Rectangle
+from matplotlib.colors import to_rgb
+from matplotlib.patches import Rectangle
 
 from astrafold.data import base_constants as rc
 from astrafold.data.all_atom import to_atom28_rna
-from astrafold.data.contacts import CONTACT, MASK, make_contact_tokens
+from astrafold.data.contacts import CONTACT, MASK, NO_CONTACT, make_contact_tokens
 from astrafold.data.sequence import normalize_sequence, read_fasta, sequence_features
 from astrafold.metrics import _superpose, tm_score
 from astrafold.native_targets import find_native_files, map_native
@@ -26,7 +27,7 @@ C1 = rc.atom_order["C1'"]
 MASKED_COLOR = "#d9d9d9"
 CORRECT_COLOR = "#4daf4a"
 WRONG_COLOR = "#e41a1c"
-MISSED_COLOR = "#999999"
+MISSED_COLOR = "#bdbdbd"
 
 
 # --------------------------------------------------------------------------- targets
@@ -273,53 +274,72 @@ def load_results(root="results/contact_exploration", splits=("train", "val", "te
 # ---------------------------------------------------------------------- plotting
 
 
-def token_board(ax, target: Target, tokens, step_revealed=None, ncols=20, title=None):
+def token_raster(ax, target: Target, tokens, t, upto=None, title=None):
     """
-    Sudoku-style view of the contact tokens: one cell per nucleotide, wrapped into
-    rows of `ncols`. Grey = still masked; once revealed, green if the token matches
-    the native and red if not. A filled dot marks CONTACT, an open one NO_CONTACT.
+    The discrete denoising of the contact tokens in one image: nucleotide i along x,
+    flow time t down y, one row per sampler step ([S, N] `tokens` after each step).
+    Grey = still masked; once revealed a token keeps its colour: green if it matches
+    the native, red if not (dark = CONTACT, light = NO_CONTACT). The strip below the
+    raster holds the native tokens (black = CONTACT). Rows after step `upto` are left
+    blank (for animations).
     """
-    n = len(target.sequence)
-    nrows = int(np.ceil(n / ncols))
-    for i in range(n):
-        r, c = divmod(i, ncols)
-        y = nrows - 1 - r
-        if tokens[i] == MASK:
-            color = MASKED_COLOR
-        elif not target.mask[i]:
-            color = "white"
-        else:
-            color = CORRECT_COLOR if tokens[i] == target.tokens[i] else WRONG_COLOR
-        ax.add_patch(Rectangle((c, y), 0.95, 0.95, color=color, lw=0))
-        ax.text(c + 0.3, y + 0.5, target.sequence[i], ha="center", va="center",
-                fontsize=7, family="monospace")
-        if tokens[i] != MASK:
-            ax.plot(c + 0.72, y + 0.5, "o", ms=3.2, mec="black", mew=0.6,
-                    mfc="black" if tokens[i] == CONTACT else "white")
-    ax.set(xlim=(0, ncols), ylim=(0, nrows), aspect="equal", xticks=[], yticks=[])
-    for side in ax.spines.values():
-        side.set_visible(False)
+    S, n = tokens.shape
+    correct = tokens == target.tokens
+    rgb = np.empty((S, n, 3))
+    rgb[:] = to_rgb(MASKED_COLOR)
+    for value, shade in ((CONTACT, 0), (NO_CONTACT, 1)):
+        rgb[(tokens == value) & correct] = RASTER_COLORS["correct"][shade]
+        rgb[(tokens == value) & ~correct] = RASTER_COLORS["wrong"][shade]
+    rgb[:, ~target.mask] = 1.0
+    if upto is not None:
+        rgb[upto + 1 :] = 1.0
+    ax.imshow(rgb, aspect="auto", interpolation="nearest",
+              extent=(0, n, t[-1], t[0]))
+    native = np.where(target.tokens == CONTACT, 0.0, 1.0)[None, :, None].repeat(3, -1)
+    native[:, ~target.mask] = to_rgb(MASKED_COLOR)
+    ax.imshow(native, aspect="auto", interpolation="nearest",
+              extent=(0, n, t[-1] + 0.1, t[-1] + 0.04))
+    ax.set(xlim=(0, n), ylim=(t[-1] + 0.1, t[0]), xlabel="nucleotide",
+           ylabel="flow time t")
+    ax.text(n + 0.5, t[-1] + 0.07, "native", fontsize=7, va="center")
     if title:
         ax.set_title(title, fontsize=9)
 
 
-def arc_diagram(ax, pred, true, mask, title=None):
-    """Predicted pairs above the axis (green = native pair, red = not), native below
-    (grey dashed where missed)."""
-    n = len(pred)
-    p, t = pair_set(pred, mask), pair_set(true, mask)
-    for i, j in p:
-        ax.add_patch(Arc(((i + j) / 2, 0), j - i, j - i, theta1=0, theta2=180,
-                         color=CORRECT_COLOR if (i, j) in t else WRONG_COLOR, lw=1))
-    for i, j in t:
-        hit = (i, j) in p
-        ax.add_patch(Arc(((i + j) / 2, 0), j - i, j - i, theta1=180, theta2=360,
-                         color=CORRECT_COLOR if hit else MISSED_COLOR,
-                         ls="-" if hit else "--", lw=0.8))
-    ax.axhline(0, color="black", lw=0.5)
-    ax.set(xlim=(-1, n), ylim=(-n / 2, n / 2), aspect="equal", xticks=[], yticks=[])
-    for side in ax.spines.values():
-        side.set_visible(False)
+# dark / light shade for CONTACT / NO_CONTACT
+RASTER_COLORS = {
+    "correct": (to_rgb("#238b45"), to_rgb("#a1d99b")),
+    "wrong": (to_rgb("#cb181d"), to_rgb("#fc9272")),
+}
+
+
+def pair_board(ax, sequence, pred, true, mask, title=None):
+    """
+    The L x L "Sudoku board" of base pairs: cell (i, j) is filled if i and j pair.
+    Light beige = pairs that are possible at all (canonical, |i - j| >= 4); grey =
+    native pairs not (yet) formed; green = formed and native; red = formed but not
+    native.
+    """
+    n = len(sequence)
+    names = np.char.add(np.array(list(sequence))[:, None], np.array(list(sequence))[None])
+    idx = np.arange(n)
+    possible = np.isin(names, CANONICAL_PAIRS) & (
+        np.abs(idx[:, None] - idx[None]) >= MIN_PAIR_SEPARATION
+    )
+    rgb = np.ones((n, n, 3))
+    rgb[possible] = to_rgb("#f8f3ea")
+    p_mat = np.zeros((n, n), bool)
+    t_mat = np.zeros((n, n), bool)
+    for i, j in pair_set(pred, mask):
+        p_mat[i, j] = p_mat[j, i] = True
+    for i, j in pair_set(true, mask):
+        t_mat[i, j] = t_mat[j, i] = True
+    rgb[t_mat & ~p_mat] = to_rgb(MISSED_COLOR)
+    rgb[p_mat & t_mat] = to_rgb(CORRECT_COLOR)
+    rgb[p_mat & ~t_mat] = to_rgb(WRONG_COLOR)
+    ax.imshow(rgb, interpolation="nearest", extent=(0, n, n, 0))
+    ax.plot([0, n], [0, n], color="black", lw=0.4)
+    ax.set(xlabel="nucleotide j", ylabel="nucleotide i")
     if title:
         ax.set_title(title, fontsize=9)
 
