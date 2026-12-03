@@ -38,6 +38,7 @@ dependencies:
   - libzlib=1.3.2
   - ncurses=6.5
   - openbabel=3.1.1
+  - pymol-open-source=3.1.0  # conda-forge; astrafold/render.py (notebooks/, scripts/render_structures.py)
   - openssl=3.5.7
   - pcre2=10.46
   - pip=26.1.2

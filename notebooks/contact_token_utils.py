@@ -17,6 +17,7 @@ from matplotlib.patches import Rectangle
 from astrafold.data import base_constants as rc
 from astrafold.data.all_atom import to_atom28_rna
 from astrafold.data.contacts import CONTACT, MASK, NO_CONTACT, make_contact_tokens
+from astrafold.data.nucleic_acid import to_pdb
 from astrafold.data.sequence import normalize_sequence, read_fasta, sequence_features
 from astrafold.metrics import _superpose, tm_score
 from astrafold.native_targets import find_native_files, map_native
@@ -221,8 +222,9 @@ def run_trajectory(module, sequence, seeds, forced_tokens=None, num_timesteps=No
     return traj
 
 
-def predicted_pairs(traj, b, sequence) -> np.ndarray:
-    """[S, N] base pairs of the predicted clean structure x1_hat at every step."""
+def predicted_atoms(traj, b, sequence) -> tuple[np.ndarray, np.ndarray]:
+    """All atoms [S, N, 28, 3] of the predicted clean structure x1_hat at every step,
+    and the atom mask [N, 28]."""
     feats = sequence_features(sequence)
     S = len(traj["t"])
     atoms = to_atom28_rna(
@@ -233,8 +235,29 @@ def predicted_pairs(traj, b, sequence) -> np.ndarray:
         feats["atom28_to_atom23"].expand(S, -1, -1),
         feats["atom28_mask"].expand(S, -1, -1),
     ).numpy()
-    atom_mask = feats["atom28_mask"].numpy().astype(bool)
+    return atoms, feats["atom28_mask"].numpy().astype(bool)
+
+
+def predicted_pairs(traj, b, sequence) -> np.ndarray:
+    """[S, N] base pairs of the predicted clean structure x1_hat at every step."""
+    atoms, atom_mask = predicted_atoms(traj, b, sequence)
     return np.stack([annotate_base_pairs(sequence, a, atom_mask) for a in atoms])
+
+
+# ------------------------------------------------------------- structures for renders
+
+
+def native_pdb(target: Target) -> str:
+    """The native as PDB text (resolved residues only), for `astrafold.render`."""
+    aatype = sequence_features(target.sequence)["aatype"].numpy()
+    return to_pdb(aatype, target.atoms, target.atom_mask & target.mask[:, None])
+
+
+def aligned_pdb(atoms, atom_mask, target: Target) -> str:
+    """Predicted atoms [N, 28, 3] superposed on the native by C1' as PDB text."""
+    rot, shift = _superpose(atoms[target.mask, C1], target.c1[target.mask])
+    aatype = sequence_features(target.sequence)["aatype"].numpy()
+    return to_pdb(aatype, atoms @ rot.T + shift, atom_mask)
 
 
 # ------------------------------------------------------------------------ metrics

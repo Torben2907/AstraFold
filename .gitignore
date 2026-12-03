@@ -25,3 +25,5 @@ trlog.txt
 
 trlog_*
 run_*
+# 3D renders exported by the notebooks (also embedded in the notebook outputs)
+/notebooks/figures/renders/
