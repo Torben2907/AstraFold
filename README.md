@@ -282,6 +282,25 @@ Then run the same commands as for CASP15, with `--fasta
 benchmarks/RNA3DB/RNA3DB_test.fasta --natives benchmarks/RNA3DB/natives` and an
 RNA3DB checkpoint.
 
+### Structural similarity to the training set
+
+RNA3DB holds out Rfam families but never compares 3D structures, so a test chain can
+still share its fold with a training chain. `scripts/train_similarity.py` finds, for
+each test chain, the training chain with the highest TM-score (US-align,
+sequence-independent) and reports the metrics of a `compare_samplers.py` run binned
+by that TM-score:
+
+```shell
+python3 scripts/train_similarity.py similarity \
+    --query-natives benchmarks/RNA3DB/natives --out benchmarks/RNA3DB/train_similarity.csv
+python3 scripts/train_similarity.py report \
+    --similarity benchmarks/RNA3DB/train_similarity.csv --results results/<run>
+```
+
+`benchmarks/RNA3DB/train_similarity.csv` is versioned (against
+`metadata/RNA3DB_train.csv`). For the validation set, use `--query-csv
+metadata/RNA3DB_val.csv --train-csv metadata/RNA3DB_train_split.csv`.
+
 ## Configuration
 
 The config is composed by [Hydra](https://hydra.cc) from the groups in `configs/`.
@@ -328,6 +347,7 @@ scripts/compare_samplers.py     flow vs hybrid sampler on held-out RNAs or a ben
 scripts/usalign_eval.py         US-align scores of the structures saved by compare_samplers
 scripts/download_casp15.sh      downloads the CASP15 native structures
 scripts/download_rna3db_test.py downloads the RNA3DB test native structures
+scripts/train_similarity.py     max TM-score to the training set, metrics binned by it
 benchmarks/CASP15/              CASP15 test sequences (natives: downloaded, not versioned)
 benchmarks/RNA3DB/              RNA3DB test sequences (natives: downloaded, not versioned)
 astrafold/                      the Python package
